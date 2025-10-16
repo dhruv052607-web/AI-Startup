@@ -1,0 +1,239 @@
+{
+  "name": "startup-deck-ai",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000"
+  },
+  "dependencies": {
+    "next": "13.5.8",
+    "react": "18.2.0",
+    "react-dom": "18.2.0",
+    "pptxgenjs": "^3.10.0",
+    "dotenv": "^16.3.1"
+  }
+}import { useState } from "react";
+import PptxGenJS from "pptxgenjs";
+
+export default function Home() {
+  const [name, setName] = useState("");
+  const [oneLiner, setOneLiner] = useState("");
+  const [stage, setStage] = useState("pre-seed");
+  const [mrr, setMrr] = useState("");
+  const [traction, setTraction] = useState("");
+  const [market, setMarket] = useState("");
+  const [team, setTeam] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [slides, setSlides] = useState(null);
+  const [error, setError] = useState("");
+
+  async function handleGenerate(e) {
+    e.preventDefault();
+    setError("");
+    setSlides(null);
+    setLoading(true);
+
+    const payload = {
+      name,
+      oneLiner,
+      stage,
+      mrr,
+      traction,
+      market,
+      team,
+    };
+
+    try {
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || "API error");
+      }
+      const data = await res.json();
+      if (!data.slides) throw new Error("No slides returned");
+
+      setSlides(data.slides);
+      setLoading(false);
+      createPPTX(data.slides);
+    } catch (err) {
+      setError(err.message || "Error");
+      setLoading(false);
+    }
+  }
+
+  function createPPTX(slideData) {
+    const pptx = new PptxGenJS();
+    pptx.layout = "LAYOUT_WIDE";
+
+    slideData.forEach((s) => {
+      const slide = pptx.addSlide();
+      slide.addText(s.title || "", { x: 0.5, y: 0.2, fontSize: 28, bold: true });
+      // Add bullets
+      if (s.bullets && s.bullets.length > 0) {
+        slide.addText(s.bullets.map((b, i) => `• ${b}`).join("\n"), {
+          x: 0.5,
+          y: 1.0,
+          fontSize: 18,
+          lineSpacing: 18,
+          wrap: true,
+          w: "90%"
+        });
+      }
+      // Speaker notes
+      if (s.speaker_notes) {
+        slide.addNotes(s.speaker_notes);
+      }
+    });
+
+    const fileName = `${name || "startup"}-deck.pptx`;
+    pptx.writeFile({ fileName }).catch((err) => alert("Download failed: " + err.message));
+  }
+
+  return (
+    <main style={{ fontFamily: "system-ui, sans-serif", padding: 24, maxWidth: 900, margin: "0 auto" }}>
+      <h1>AI Pitch Deck Generator — Startup → VC Deck</h1>
+      <p>Fill the form and click Generate. The site will create a downloadable PPTX based on AI-generated slides.</p>
+
+      <form onSubmit={handleGenerate} style={{ display: "grid", gap: 12, marginTop: 16 }}>
+        <input placeholder="Startup name (e.g., Acme AI)" value={name} onChange={(e) => setName(e.target.value)} required />
+        <input placeholder="One-line description" value={oneLiner} onChange={(e) => setOneLiner(e.target.value)} required />
+        <select value={stage} onChange={(e) => setStage(e.target.value)}>
+          <option value="pre-seed">Pre-seed</option>
+          <option value="seed">Seed</option>
+          <option value="series-a">Series A</option>
+        </select>
+        <input placeholder="MRR or revenue (optional)" value={mrr} onChange={(e) => setMrr(e.target.value)} />
+        <input placeholder="Traction / customers (optional)" value={traction} onChange={(e) => setTraction(e.target.value)} />
+        <input placeholder="Market / target audience" value={market} onChange={(e) => setMarket(e.target.value)} />
+        <input placeholder="Team (founders & background)" value={team} onChange={(e) => setTeam(e.target.value)} />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="submit" disabled={loading}>{loading ? "Generating…" : "Generate Deck"}</button>
+          <button type="button" onClick={() => {
+            setName(""); setOneLiner(""); setStage("pre-seed"); setMrr(""); setTraction(""); setMarket(""); setTeam(""); setSlides(null); setError("");
+          }}>Reset</button>
+        </div>
+      </form>
+
+      {error && <p style={{ color: "red" }}>Error: {error}</p>}
+
+      <section style={{ marginTop: 24 }}>
+        <h3>How it works</h3>
+        <ol>
+          <li>We call OpenAI to generate a structured JSON deck (title / bullets / notes).</li>
+          <li>The browser builds a .pptx file with those slides using <code>pptxgenjs</code>.</li>
+          <li>You download the deck and iterate.</li>
+        </ol>
+      </section>
+    </main>
+  );
+}
+// pages/api/generate.js
+export default async function handler(req, res) {
+  if (req.method !== "POST") return res.status(405).send("Method not allowed");
+  const body = req.body || {};
+  const { name, oneLiner, stage, mrr, traction, market, team } = body;
+
+  if (!process.env.OPENAI_API_KEY) {
+    return res.status(500).json({ error: "OPENAI_API_KEY not configured on server." });
+  }
+
+  // Build a structured prompt asking the model to return only JSON.
+  const systemPrompt = `You are an expert VC partner and startup advisor. Output a pitch deck outline as strict JSON. Only output valid JSON. Do not include any explanation or text outside the JSON.`;
+
+  const userPrompt = `
+Create a concise VC-ready pitch deck outline for the startup described below.
+Return ONLY JSON with a top-level key "slides" where slides is an array of objects { "title": string, "bullets": [string], "speaker_notes": string }.
+
+Startup:
+name: "${name || ""}"
+one_liner: "${oneLiner || ""}"
+stage: "${stage || ""}"
+mrr: "${mrr || ""}"
+traction: "${traction || ""}"
+market: "${market || ""}"
+team: "${team || ""}"
+
+Include 8-12 slides typically: Title, Problem, Solution, Market, Business Model, Traction, Go-To-Market, Competition, Financials/Ask, Team, Roadmap.
+Be concise; each bullet should be 6-16 words. Speaker notes should be 1-3 short paragraphs. Output valid JSON only.
+`;
+
+  try {
+    const openaiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${process.env.OPENAI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-4o-mini", // change to a model you have access to (or "gpt-4o" / "gpt-4o-mini")
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: 0.2,
+        max_tokens: 2000
+      }),
+    });
+
+    if (!openaiRes.ok) {
+      const text = await openaiRes.text();
+      console.error("OpenAI error:", text);
+      return res.status(500).json({ error: "OpenAI API error", detail: text });
+    }
+
+    const data = await openaiRes.json();
+    // Pull assistant message and parse JSON
+    const raw = data.choices?.[0]?.message?.content || data.choices?.[0]?.text || "";
+    let json;
+    try {
+      json = JSON.parse(raw);
+    } catch (err) {
+      // If model included code fences or stray text, try to extract JSON substring
+      const match = raw.match(/\{[\s\S]*\}/);
+      if (match) {
+        try {
+          json = JSON.parse(match[0]);
+        } catch (err2) {
+          console.error("JSON parse error:", err2, "raw:", raw);
+          return res.status(500).json({ error: "Failed to parse JSON from model", raw });
+        }
+      } else {
+        console.error("No JSON in model output:", raw);
+        return res.status(500).json({ error: "No JSON in model output", raw });
+      }
+    }
+
+    // Sanity: ensure slides exist
+    if (!json.slides || !Array.isArray(json.slides)) {
+      return res.status(500).json({ error: "Model did not return slides array", raw: json });
+    }
+
+    return res.status(200).json(json);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: err.message });
+  }
+}OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxx# 1) create folder and init
+mkdir startup-deck-ai
+cd startup-deck-ai
+
+# 2) create package.json (or copy above), then install
+# If you used the provided package.json, run:
+npm install
+
+# 3) create the folder structure and files:
+# - pages/index.js
+# - pages/api/generate.js
+# - package.json (already)
+# - .env.local (locally for testing)
+
+# 4) run locally
+npm run dev
+# Open http://localhost:3000
